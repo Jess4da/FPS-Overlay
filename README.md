@@ -61,6 +61,9 @@ A tray icon ("FPS Overlay") is always present:
   overlay. Details:
   - Only mutes FPS Overlay set are undone. An app you muted yourself in the
     volume mixer stays muted, even when you focus it.
+  - Only the default playback device (the one set in Windows Sound settings)
+    is muted. Other outputs, e.g. a DualSense whose audio drives its haptics,
+    are left alone; switching the default device moves the mutes with it.
   - Apps FPS Overlay currently keeps muted are written to `muted.txt` next to
     the exe (deleted when empty). Exit, logoff/shutdown, an update restart and
     removing an app from the list unmute them. If FPS Overlay crashes or is

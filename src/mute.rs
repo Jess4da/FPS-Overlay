@@ -9,6 +9,9 @@ pub struct Session {
     pub id: String,
     pub exe: String,
     pub muted: bool,
+    /// On Windows' default playback device. Only these are muted, so a second
+    /// endpoint (e.g. a DualSense whose audio drives its haptics) is left alone.
+    pub on_default: bool,
 }
 
 pub trait Mixer {
@@ -65,8 +68,9 @@ impl Muter {
         self.held.retain(keep);
     }
 
-    /// Mute sessions that are either listed and not in the foreground or held;
-    /// unmute owned ones that are neither. Everything else is left alone.
+    /// Mute sessions on the default device that are either listed and not in
+    /// the foreground or held; unmute owned ones that are neither (on any
+    /// device). Everything else is left alone.
     pub fn reconcile(&mut self, m: &mut impl Mixer, list: &[String], fg: Option<&str>) {
         let sessions = m.sessions();
         let present: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
@@ -89,8 +93,9 @@ impl Muter {
             self.stale.remove(&s.exe);
         }
         for s in &sessions {
-            let want =
-                (listed(list, &s.exe) && fg != Some(s.exe.as_str())) || self.held.contains(&s.exe);
+            let want = s.on_default
+                && ((listed(list, &s.exe) && fg != Some(s.exe.as_str()))
+                    || self.held.contains(&s.exe));
             if want {
                 if !s.muted && m.set_mute(&s.id, true) {
                     self.owned.insert(s.id.clone(), s.exe.clone());
@@ -137,6 +142,7 @@ mod tests {
                         id: id.to_string(),
                         exe: exe.to_string(),
                         muted: *muted,
+                        on_default: true,
                     })
                     .collect(),
                 calls: Vec::new(),
@@ -172,6 +178,22 @@ mod tests {
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn mutes_only_on_default_device_and_unmutes_owned_after_switch() {
+        let mut m = FakeMixer::new(&[("spk", "game.exe", false), ("pad", "game.exe", false)]);
+        m.sessions[1].on_default = false;
+        let mut muter = Muter::default();
+        muter.reconcile(&mut m, &list(&["game.exe"]), None);
+        assert_eq!(m.calls, calls(&[("spk", true)]));
+        // Default device switches to the pad: the old mute moves with it.
+        m.sessions[0].on_default = false;
+        m.sessions[1].on_default = true;
+        m.calls.clear();
+        muter.reconcile(&mut m, &list(&["game.exe"]), None);
+        assert_eq!(m.calls, calls(&[("spk", false), ("pad", true)]));
+        assert_eq!(muter.persisted(), set(&["game.exe"]));
     }
 
     #[test]

@@ -62,7 +62,7 @@ Background mute (only while App.mute is Some):
 
 ```powershell
 cargo build --release                          # target\release\fps-overlay.exe
-cargo test                                     # all unit tests (127)
+cargo test                                     # all unit tests (128)
 cargo test gate::tests                         # one module (config, fps, layout, render, metrics, main, settings, process, autostart, update, mute)
 cargo test lists_live_sessions -- --ignored --nocapture  # real WASAPI session list (needs a playing app)
 cargo test poll_smoke -- --nocapture           # real PDH/DXGI/NVML poll, prints Sample + timing (~1.1 s)

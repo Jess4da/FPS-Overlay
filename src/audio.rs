@@ -11,12 +11,12 @@ use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, S_OK, WPARAM};
 use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
     IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2, IAudioSessionNotification,
-    IAudioSessionNotification_Impl, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, ISimpleAudioVolume, eRender,
+    IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, ISimpleAudioVolume, eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{GUID, Interface, PCWSTR, Ref, Result, implement};
+use windows::core::{GUID, Interface, PCWSTR, PWSTR, Ref, Result, implement};
 
 /// `WPARAM` of `WM_AUDIO` for a new audio session.
 pub const NOTIFY_SESSION: usize = 1;
@@ -90,8 +90,9 @@ pub struct WasapiMixer {
     /// Same COM object as `session_notify`, seen through the other interface.
     notify: IMMNotificationClient,
     session_notify: IAudioSessionNotification,
-    /// Endpoints whose session notifications are registered.
-    managers: Vec<IAudioSessionManager2>,
+    /// Endpoints whose session notifications are registered, each flagged
+    /// whether it is the default playback device (`eConsole`).
+    managers: Vec<(IAudioSessionManager2, bool)>,
     /// Session instance id -> volume control, rebuilt by `sessions`.
     cache: HashMap<String, ISimpleAudioVolume>,
 }
@@ -117,7 +118,8 @@ impl WasapiMixer {
         Ok(mixer)
     }
 
-    /// Re-enumerate active render endpoints and re-register session notifications.
+    /// Re-enumerate active render endpoints, note the default one, and
+    /// re-register session notifications.
     pub fn refresh_endpoints(&mut self) -> Result<()> {
         // Enumerate first: if it fails, the existing registrations stay in place.
         // SAFETY: plain query on a live COM object owned by this STA thread.
@@ -125,7 +127,12 @@ impl WasapiMixer {
             self.enumerator
                 .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?
         };
-        for manager in self.managers.drain(..) {
+        // No default device: nothing is on it, so nothing gets muted.
+        // SAFETY: plain query on a live COM object owned by this STA thread.
+        let default_id = unsafe { self.enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+            .ok()
+            .and_then(|d| device_id(&d));
+        for (manager, _) in self.managers.drain(..) {
             // SAFETY: every manager was registered with this same object.
             unsafe {
                 let _ = manager.UnregisterSessionNotification(&self.session_notify);
@@ -153,7 +160,8 @@ impl WasapiMixer {
             // fetched once (documented IAudioSessionManager2 requirement).
             // SAFETY: live COM object on the owning STA thread.
             let _ = unsafe { manager.GetSessionEnumerator() };
-            self.managers.push(manager);
+            let on_default = default_id.is_some() && device_id(&device) == default_id;
+            self.managers.push((manager, on_default));
         }
         Ok(())
     }
@@ -163,7 +171,7 @@ impl Mixer for WasapiMixer {
     fn sessions(&mut self) -> Vec<Session> {
         self.cache.clear();
         let mut out = Vec::new();
-        for manager in &self.managers {
+        for (manager, on_default) in &self.managers {
             // SAFETY: live COM object on the owning STA thread.
             let Ok(enumerator) = (unsafe { manager.GetSessionEnumerator() }) else {
                 continue;
@@ -202,12 +210,7 @@ impl Mixer for WasapiMixer {
                 let Ok(raw_id) = (unsafe { control2.GetSessionInstanceIdentifier() }) else {
                     continue;
                 };
-                // SAFETY: the id is valid until freed; copy it out first.
-                let id = unsafe { raw_id.to_string() };
-                // SAFETY: the buffer came from GetSessionInstanceIdentifier, the session
-                // is still alive, and the pointer is freed exactly once here.
-                unsafe { CoTaskMemFree(Some(raw_id.0.cast())) };
-                let Ok(id) = id else {
+                let Some(id) = take_string(raw_id) else {
                     continue;
                 };
                 // SAFETY: live COM object on the owning STA thread.
@@ -216,7 +219,12 @@ impl Mixer for WasapiMixer {
                 };
                 let muted = muted.as_bool();
                 self.cache.insert(id.clone(), volume);
-                out.push(Session { id, exe, muted });
+                out.push(Session {
+                    id,
+                    exe,
+                    muted,
+                    on_default: *on_default,
+                });
             }
         }
         out
@@ -233,7 +241,7 @@ impl Mixer for WasapiMixer {
 
 impl Drop for WasapiMixer {
     fn drop(&mut self) {
-        for manager in &self.managers {
+        for (manager, _) in &self.managers {
             // SAFETY: matches the registration in `refresh_endpoints`.
             unsafe {
                 let _ = manager.UnregisterSessionNotification(&self.session_notify);
@@ -246,6 +254,20 @@ impl Drop for WasapiMixer {
                 .UnregisterEndpointNotificationCallback(&self.notify);
         }
     }
+}
+
+fn device_id(device: &IMMDevice) -> Option<String> {
+    // SAFETY: live COM object on the owning STA thread.
+    take_string(unsafe { device.GetId() }.ok()?)
+}
+
+/// Copy out and free a COM-allocated string (endpoint or session id).
+fn take_string(raw: PWSTR) -> Option<String> {
+    // SAFETY: `raw` is a valid NUL-terminated string from a COM getter.
+    let s = unsafe { raw.to_string() };
+    // SAFETY: allocated with CoTaskMemAlloc by the getter; freed exactly once here.
+    unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+    s.ok()
 }
 
 #[cfg(test)]
@@ -264,11 +286,21 @@ mod tests {
             let mut mixer = WasapiMixer::new().expect("create mixer");
             let sessions = mixer.sessions();
             for s in &sessions {
-                println!("exe={:?} muted={} id={}", s.exe, s.muted, s.id);
+                println!(
+                    "exe={:?} muted={} default={} id={}",
+                    s.exe, s.muted, s.on_default, s.id
+                );
             }
             println!("{} session(s)", sessions.len());
             assert!(!sessions.is_empty(), "play some audio");
             assert!(sessions.iter().all(|s| !s.exe.is_empty()));
+            // The id starts with its endpoint id: at most one endpoint is the default.
+            let defaults: std::collections::HashSet<_> = sessions
+                .iter()
+                .filter(|s| s.on_default)
+                .filter_map(|s| s.id.split('|').next())
+                .collect();
+            assert!(defaults.len() <= 1, "{defaults:?}");
         }
         // SAFETY: balances the initialization above.
         unsafe { CoUninitialize() };
