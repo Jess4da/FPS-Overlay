@@ -6,6 +6,7 @@ Fold BGMuter (`D:\Coding\Rust\BGMuter`, merged `c453dc3`) into FPS Overlay so on
 ## Goals
 - `mute=` list of exe names in `config.ini` `[Overlay]` (comma list, lowercased, like `ignore`). A listed app is muted while it is not the foreground app and unmuted when it is focused again. Unlisted apps are never touched.
 - Independent of the game gate: muting does not require FPS detection or a candidate, and `ignore` does not affect it.
+- Only sessions on the default render endpoint (`eConsole`) are muted; owned sessions on any other endpoint are unmuted. Other outputs (a DualSense's audio drives its haptics) stay untouched, and a default-device change (`NOTIFY_DEVICE`) moves the mutes. Apps routed per-app to a non-default device are not muted.
 - BGMuter guarantees kept verbatim (port, not rewrite):
   - Only unmute sessions BGMuter muted (owned set); a mute the user set themselves is respected.
   - Lost ownership (session gone, unmute failed, crash, logoff) is persisted and re-adopted (`stale` exes), so a game is never left muted by us. Adoption does not require the exe to be in `mute` (`2026-11-17-mute-hotkey-design.md`), so a game the mute hotkey held when we crashed is unmuted on the next start too.
