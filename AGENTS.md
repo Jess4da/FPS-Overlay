@@ -74,7 +74,7 @@ git tag v0.5.0; git push origin v0.5.0
 ```
 
 - **Running the exe** triggers UAC; it relaunches itself elevated via `runas`. Declining exits silently. A second elevated instance exits silently (single-instance mutex).
-- **Stuck ETW session after a crash:** `logman query -ets | findstr FPSOverlay`, then `logman stop FPSOverlayRs_ETW -ets` (both elevated). The app clears a stale session on start, and a running instance restarts its session within one tick/focus change if it is stopped externally.
+- **Stuck ETW session after a crash:** `logman query -ets | findstr FPSOverlay`, then `logman stop FPSOverlayRs_ETW -ets` (both elevated). The app clears a stale session on start, and a running instance restarts its session within one tick/focus change if it is stopped externally. If start/stop is denied (`0x80070005`, even elevated and as SYSTEM, while some anti-cheat runs, e.g. EA AntiCheat), `Etw::start` adopts the existing session by name (`EVENT_TRACE_CONTROL_QUERY` handle) and disables its providers; enabling providers and consuming still work then.
 - **Checking size and imports:** `dumpbin /dependents target\release\fps-overlay.exe` should list system DLLs only, with `pdh.dll`, `dxgi.dll`, `version.dll`, `dwmapi.dll`, `ole32.dll` and `wtsapi32.dll` under *delay load*.
 
 ## Code Conventions & Common Patterns

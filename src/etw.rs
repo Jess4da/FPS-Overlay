@@ -13,10 +13,10 @@ use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, ControlTraceW, ENABLE_TRACE_PARAMETERS, ENABLE_TRACE_PARAMETERS_VERSION_2,
     EVENT_CONTROL_CODE_DISABLE_PROVIDER, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
     EVENT_FILTER_DESCRIPTOR, EVENT_FILTER_EVENT_ID, EVENT_FILTER_TYPE_EVENT_ID, EVENT_RECORD,
-    EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
-    EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW, PROCESS_TRACE_MODE_EVENT_RECORD,
-    PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE, ProcessTrace, StartTraceW,
-    TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
+    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_LOGFILEW,
+    EVENT_TRACE_PROPERTIES, EVENT_TRACE_REAL_TIME_MODE, EnableTraceEx2, OpenTraceW,
+    PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE,
+    ProcessTrace, StartTraceW, TRACE_LEVEL_INFORMATION, WNODE_FLAG_TRACED_GUID,
 };
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::core::{GUID, PCWSTR, PWSTR};
@@ -150,6 +150,26 @@ fn stop_session() {
     }
 }
 
+/// Handle of our session if it exists (looked up by name).
+fn query_session() -> Option<CONTROLTRACE_HANDLE> {
+    let mut p = SessionProps::new();
+    // SAFETY: buffer is a valid, sized EVENT_TRACE_PROPERTIES with its name.
+    let rc = unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE::default(),
+            p.name_ptr(),
+            &mut p.props,
+            EVENT_TRACE_CONTROL_QUERY,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    // SAFETY: on success the query fills HistoricalContext with the session handle.
+    let value = unsafe { p.props.Wnode.Anonymous1.HistoricalContext };
+    Some(CONTROLTRACE_HANDLE { Value: value })
+}
+
 impl Etw {
     /// Opens the realtime session. All providers start disabled.
     // The logfile struct is filled field by field because its union members
@@ -172,8 +192,12 @@ impl Etw {
             // SAFETY: same as above.
             rc = unsafe { StartTraceW(&mut session, props.name_ptr(), &mut props.props) };
         }
-        if rc != ERROR_SUCCESS {
-            return Err(rc.into());
+        // Starting and stopping sessions can be denied even to admins while
+        // enabling providers on, and consuming, an existing one still works
+        // (seen with a game's anti-cheat running). Adopt our leftover session.
+        let adopted = rc != ERROR_SUCCESS;
+        if adopted {
+            session = query_session().ok_or_else(|| windows::core::Error::from(rc))?;
         }
 
         let consumer = Box::into_raw(Box::new(Consumer {
@@ -210,13 +234,20 @@ impl Etw {
             thread_alive.store(false, Release);
         });
 
-        Ok(Etw {
+        let etw = Etw {
             session,
             log,
             thread: Some(thread),
             providers: Providers::Off,
             alive,
-        })
+        };
+        if adopted {
+            // A dead run may have left providers on; our state starts at `Off`.
+            for p in [&DXGI_PROVIDER, &D3D9_PROVIDER, &DXGKRNL_PROVIDER] {
+                etw.disable(p);
+            }
+        }
+        Ok(etw)
     }
 
     /// False once the consumer thread has ended. The owner then drops this
@@ -322,6 +353,9 @@ impl Drop for Etw {
         // A dead consumer means the session is already gone, and its logger id
         // may since belong to another session: only stop a live one.
         if self.is_alive() {
+            // Stop can be denied (see `start`); an orphaned session must not keep
+            // present events flowing system-wide.
+            let _ = self.set_providers(Providers::Off);
             // SAFETY: stopping by our own live handle cannot hit an unrelated session.
             unsafe {
                 let mut p = SessionProps::new();

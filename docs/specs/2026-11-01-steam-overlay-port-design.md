@@ -151,4 +151,4 @@ Missing file → defaults (and write a default file). Out-of-range or unparsable
 - Same corner placement, game gate, hotkeys as Steam-like.
 
 ## Left to the builder
-Module internals, error-message wording, GDI object lifetime, PDH query handle management, how ETW stale-session (`ERROR_ALREADY_EXISTS`) is cleared (stop then restart).
+Module internals, error-message wording, GDI object lifetime, PDH query handle management, how ETW stale-session (`ERROR_ALREADY_EXISTS`) is cleared (stop then restart; if start is still refused, e.g. `ERROR_ACCESS_DENIED` while an anti-cheat blocks session start/stop, the existing session is adopted by name and its providers disabled).
