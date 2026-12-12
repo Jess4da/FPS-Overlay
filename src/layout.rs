@@ -46,6 +46,8 @@ pub struct Stats {
     pub ram_used_gb: f32,
     pub ram_total_gb: f32,
     pub label: Option<String>,
+    /// Foreground exe is held muted (`Alt+M`).
+    pub muted: bool,
 }
 
 /// Spec color: 0–1 floats × 255, rounded.
@@ -111,6 +113,10 @@ fn no_data() -> Rgb {
     rgb(0.50, 0.50, 0.55)
 }
 
+fn muted_color() -> Rgb {
+    rgb(1.0, 0.3, 0.3)
+}
+
 fn temp_text(c: f32, fahrenheit: bool) -> String {
     if fahrenheit {
         format!("{:.0}°F", c * 9.0 / 5.0 + 32.0)
@@ -138,11 +144,16 @@ fn fps_text(fps: Option<f32>) -> (String, Rgb) {
 pub fn build(s: &Stats, c: &Config) -> Frame {
     if c.layout == Layout::FpsOnly {
         let (text, color) = fps_text(s.fps);
+        let runs = if s.muted {
+            vec![
+                part("M".to_string(), muted_color(), 0.0),
+                part(text, color, PART_GAP),
+            ]
+        } else {
+            vec![part(text, color, 0.0)]
+        };
         return Frame {
-            lines: vec![Line {
-                runs: vec![part(text, color, 0.0)],
-                size: 1.0,
-            }],
+            lines: vec![Line { runs, size: 1.0 }],
             font_px: 22.0,
             semibold: true,
             padding: (4.0, 2.0),
@@ -152,6 +163,10 @@ pub fn build(s: &Stats, c: &Config) -> Frame {
     }
 
     let mut groups: Vec<Vec<Run>> = Vec::new();
+
+    if s.muted {
+        groups.push(vec![part("MUTED".to_string(), muted_color(), 0.0)]);
+    }
 
     if c.show_fps {
         let (text, color) = fps_text(s.fps);
@@ -290,6 +305,7 @@ mod tests {
             ram_used_gb: 12.8,
             ram_total_gb: 16.0,
             label: Some("RocketLeague.exe (Rocket League)".to_string()),
+            muted: false,
         }
     }
 
@@ -439,6 +455,7 @@ mod tests {
             ram_used_gb: 12.8,
             ram_total_gb: 16.0,
             label: None,
+            muted: false,
         };
         let f = build(&s, &Config::default());
         assert_eq!(f.lines.len(), 1);
@@ -595,5 +612,50 @@ mod tests {
         assert_eq!(f.lines[0].runs.len(), 1);
         assert_eq!(f.lines[0].runs[0].text, "180");
         assert_eq!(f.lines[0].runs[0].color, Rgb(46, 240, 115));
+    }
+
+    #[test]
+    fn muted_prepends_red_group_first() {
+        let s = Stats {
+            muted: true,
+            ..full()
+        };
+        let f = build(&s, &Config::default());
+        assert!(text(&f.lines[0]).starts_with("MUTED | FPS"));
+        assert_eq!(f.lines[0].runs[0].color, Rgb(255, 77, 77));
+    }
+
+    #[test]
+    fn muted_alone_has_no_separator() {
+        let c = Config {
+            show_fps: false,
+            ..fps_only_groups()
+        };
+        let s = Stats {
+            muted: true,
+            ..Default::default()
+        };
+        assert_eq!(text(&build(&s, &c).lines[0]), "MUTED");
+    }
+
+    #[test]
+    fn fps_only_muted_prepends_m() {
+        let c = Config {
+            layout: Layout::FpsOnly,
+            ..Default::default()
+        };
+        let mut s = Stats {
+            fps: Some(144.0),
+            muted: true,
+            ..Default::default()
+        };
+        let runs = &build(&s, &c).lines[0].runs;
+        let texts: Vec<&str> = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["M", "144"]);
+        assert_eq!(runs[0].gap_before, 0.0);
+        assert_eq!(runs[0].color, Rgb(255, 77, 77));
+        assert_eq!(runs[1].gap_before, PART_GAP);
+        s.muted = false;
+        assert_eq!(build(&s, &c).lines[0].runs.len(), 1);
     }
 }

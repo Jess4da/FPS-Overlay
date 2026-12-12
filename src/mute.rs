@@ -62,6 +62,11 @@ impl Muter {
         !self.held.is_empty()
     }
 
+    /// `exe` is held muted by the hotkey (overlay indicator).
+    pub fn is_held(&self, exe: &str) -> bool {
+        self.held.contains(exe)
+    }
+
     /// Drop holds failing `keep`. `owned` mutes stay until the next
     /// `reconcile` sees them unwanted.
     pub fn retain_holds(&mut self, keep: impl FnMut(&String) -> bool) {
@@ -433,5 +438,15 @@ mod tests {
         muter.reconcile(&mut m, &list(&["game.exe"]), None);
         muter.release(&mut m);
         assert!(m.calls.is_empty());
+    }
+
+    #[test]
+    fn is_held_follows_toggle() {
+        let mut muter = Muter::default();
+        muter.toggle_hold("game.exe");
+        assert!(muter.is_held("game.exe"));
+        assert!(!muter.is_held("other.exe"));
+        muter.toggle_hold("game.exe");
+        assert!(!muter.is_held("game.exe"));
     }
 }

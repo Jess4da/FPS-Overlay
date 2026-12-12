@@ -34,7 +34,9 @@ the key.
 
 `Alt+M` holds the app of the focused window muted, whether you alt-tab away or
 not, until you press it again on that app or exit FPS Overlay. It is a live
-hold, not a persistent one.
+hold, not a persistent one. While the focused game is held muted, the bar starts
+with a red `MUTED` group (`fps-only`: a red `M` before the number). A mute set in
+the Windows volume mixer is not shown.
 
 A tray icon ("FPS Overlay") is always present:
 

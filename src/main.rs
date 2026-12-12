@@ -692,6 +692,10 @@ impl App {
         self.stats.fps = out.fps;
         self.stats.fps_low = out.fps.and(low);
         self.stats.fps_low01 = out.fps.and(low01);
+        self.stats.muted = match (&self.mute, self.fg_exe.as_deref()) {
+            (Some(m), Some(e)) => m.muter.is_held(e),
+            _ => false,
+        };
 
         let anchor = self.fg_hwnd;
         let (mon, dpi) = monitor_of(anchor);
