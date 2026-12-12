@@ -57,11 +57,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyMenu, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetClientRect,
     GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
     HICON, IDI_APPLICATION, IDYES, IMAGE_ICON, IsDialogMessageW, KillTimer, LR_DEFAULTCOLOR,
-    LoadIconW, LoadImageW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
-    SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
+    LoadIconW, LoadImageW, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem, SetTimer, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_QUERYENDSESSION,
     WM_RBUTTONUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED, WTS_SESSION_UNLOCK,
 };
@@ -1170,9 +1170,31 @@ unsafe extern "system" fn main_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_UPDATE => {
-            // SAFETY: lParam is the Box<String> leaked by the update thread, posted once.
-            let tag = unsafe { Box::from_raw(lp.0 as *mut String) };
-            prompt_update(hwnd, &tag);
+            // SAFETY: lParam is the box leaked by `check_update`'s thread, posted once.
+            let r = unsafe { Box::from_raw(lp.0 as *mut Result<Option<String>, String>) };
+            let (text, icon) = match *r {
+                Ok(Some(tag)) => {
+                    prompt_update(hwnd, &tag);
+                    CHECKING.store(false, Relaxed);
+                    return LRESULT(0);
+                }
+                Ok(None) => (
+                    format!("FPS Overlay v{} is up to date.", env!("CARGO_PKG_VERSION")),
+                    MB_ICONINFORMATION,
+                ),
+                Err(e) => (format!("Could not check for updates:\n{e}"), MB_ICONERROR),
+            };
+            let t = wide(&text);
+            // SAFETY: NUL-terminated buffer outlives the modal call; no APP borrow held.
+            unsafe {
+                MessageBoxW(
+                    Some(hwnd),
+                    PCWSTR(t.as_ptr()),
+                    w!("FPS Overlay"),
+                    MB_OK | icon,
+                );
+            }
+            CHECKING.store(false, Relaxed);
             LRESULT(0)
         }
         WM_CLOSE => {
