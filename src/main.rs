@@ -79,6 +79,10 @@ const ID_SETTINGS: usize = 2;
 const ID_AUTOSTART: usize = 3;
 const ID_IGNORE: usize = 4;
 const ID_MUTE: usize = 5;
+const ID_UPDATE: usize = 6;
+/// An update check is running or its result is still on screen; one at a time,
+/// so two prompts can't both install.
+static CHECKING: AtomicBool = AtomicBool::new(false);
 /// Explorer broadcasts this after it restarts; the tray icon must be re-added.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -155,6 +159,12 @@ fn tray_menu(hwnd: HWND) {
             MF_STRING
         };
         let _ = AppendMenuW(menu, flags, ID_AUTOSTART, w!("Start with Windows"));
+        let flags = if CHECKING.load(Relaxed) {
+            MF_STRING | MF_GRAYED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(menu, flags, ID_UPDATE, w!("Check for updates"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit FPS Overlay"));
         let mut pt = POINT::default();
@@ -176,6 +186,7 @@ fn tray_menu(hwnd: HWND) {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
             ID_SETTINGS => open_settings(),
+            ID_UPDATE => check_update(true),
             ID_IGNORE => {
                 if let Some(g) = game {
                     ignore_exe(hwnd, &g);
@@ -1021,21 +1032,7 @@ fn main() {
         t0,
     };
     APP.with(|slot| *slot.borrow_mut() = Some(app));
-    // One check per launch, off the UI thread; the thread ends right after.
-    std::thread::spawn(|| {
-        if let Some(tag) = update::check() {
-            let p = Box::into_raw(Box::new(tag)) as usize;
-            // SAFETY: MAIN_HWND was stored above; the box is reclaimed in WM_UPDATE.
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(MAIN_HWND.load(Relaxed) as *mut c_void)),
-                    WM_UPDATE,
-                    WPARAM(0),
-                    LPARAM(p as isize),
-                );
-            }
-        }
-    });
+    check_update(false);
 
     // SAFETY: hooks/handlers live for the process lifetime; the loop pumps them.
     unsafe {
@@ -1204,6 +1201,32 @@ unsafe extern "system" fn main_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+/// Check off the UI thread (curl can take up to 15 s); the thread ends right
+/// after. `manual` also reports "up to date" and failures; the startup check
+/// only reports a newer release.
+fn check_update(manual: bool) {
+    if CHECKING.swap(true, Relaxed) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let r = update::check();
+        if !manual && !matches!(r, Ok(Some(_))) {
+            CHECKING.store(false, Relaxed);
+            return;
+        }
+        let p = Box::into_raw(Box::new(r)) as usize;
+        // SAFETY: MAIN_HWND is set before any check starts; the box is reclaimed in WM_UPDATE.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(MAIN_HWND.load(Relaxed) as *mut c_void)),
+                WM_UPDATE,
+                WPARAM(0),
+                LPARAM(p as isize),
+            );
+        }
+    });
 }
 
 /// Ask, then install and quit; the loop exit restarts the new exe.

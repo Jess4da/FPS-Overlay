@@ -1,6 +1,7 @@
-//! Self-update from GitHub Releases: one check at startup on a short-lived
-//! thread, install only after the user agrees. Uses the inbox `curl.exe` and
-//! `tar.exe` (Windows 10 1803+), so no HTTP/zip code ends up in the exe.
+//! Self-update from GitHub Releases: one check at startup (and on demand from
+//! the tray) on a short-lived thread, install only after the user agrees.
+//! Uses the inbox `curl.exe` and `tar.exe` (Windows 10 1803+), so no HTTP/zip
+//! code ends up in the exe.
 
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -21,22 +22,22 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
 }
 
-/// Latest release tag (e.g. `v0.3.0`) if it is newer than this build.
-/// `releases/latest` redirects to `/releases/tag/<tag>` and skips pre-releases.
-pub fn check() -> Option<String> {
+/// Latest release tag (e.g. `v0.3.0`) if it is newer than this build, `None`
+/// when this build is current. `releases/latest` redirects to
+/// `/releases/tag/<tag>` and skips pre-releases.
+pub fn check() -> Result<Option<String>, String> {
     let url = format!("{REPO}/releases/latest");
-    let loc = run(Command::new("curl.exe").args(["-sfI", "-m", "15", &url])).ok()?;
+    let loc = run(Command::new("curl.exe").args(["-sSfI", "-m", "15", &url]))?;
     let tag = loc
         .lines()
         .find_map(|l| {
             l.strip_prefix("location: ")
                 .or(l.strip_prefix("Location: "))
-        })?
-        .trim()
-        .rsplit('/')
-        .next()?
+        })
+        .and_then(|l| l.trim().rsplit('/').next())
+        .ok_or("no release found")?
         .to_string();
-    newer(&tag, env!("CARGO_PKG_VERSION")).then_some(tag)
+    Ok(newer(&tag, env!("CARGO_PKG_VERSION")).then_some(tag))
 }
 
 fn triple(v: &str) -> Option<(u32, u32, u32)> {
